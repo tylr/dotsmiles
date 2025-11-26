@@ -1,0 +1,35 @@
+- name: Ensure project development directory exists
+  ansible.builtin.file:
+    path: "{{ development_root }}/{{ project_name }}"
+    state: directory
+    mode: "0755"
+
+- name: Check for dotfiles source
+  ansible.builtin.stat:
+    path: "{{ dotfiles_source_dir }}"
+  register: develop_dotfiles_src
+  failed_when: false
+
+- name: Sync dotfiles into development directory (optional)
+  ansible.builtin.shell: >
+    rsync -a --delete "{{ dotfiles_source_dir }}/" "{{ development_root }}/{{ project_name }}/.dotfiles/"
+  args:
+    executable: /bin/bash
+  when:
+    - dotfiles_source_dir is defined
+    - develop_dotfiles_src.stat.exists | default(false)
+    - develop_dotfiles_src.stat.isdir | default(false)
+
+- name: Capture provision timestamp
+  ansible.builtin.set_fact:
+    develop_timestamp: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+
+- name: Record provisioning note
+  ansible.builtin.copy:
+    dest: "{{ development_root }}/{{ project_name }}/PROVISIONED_BY_ANSIBLE"
+    content: |
+      project: {{ project_name }}
+      provisioned_at: {{ develop_timestamp }}
+      dotfiles_copied: {{ (develop_dotfiles_src.stat.isdir | default(false)) | ternary('true', 'false') }}
+    mode: "0644"
+

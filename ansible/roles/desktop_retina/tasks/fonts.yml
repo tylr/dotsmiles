@@ -1,0 +1,15 @@
+---
+- name: Configure font rendering defaults
+  ansible.builtin.copy:
+    dest: /etc/dconf/db/local.d/02-fonts
+    mode: "0644"
+    content: |
+      [org/gnome/settings-daemon/plugins/xsettings]
+      antialiasing='{{ desktop_retina_font_antialiasing }}'
+      hinting='{{ desktop_retina_font_hinting }}'
+  when: desktop_retina_desktop_env == "gnome"
+  notify: Update dconf database
+
+
+
+

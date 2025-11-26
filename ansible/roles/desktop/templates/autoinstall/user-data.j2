@@ -1,0 +1,32 @@
+#cloud-config
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+    variant: ""
+  timezone: UTC
+  identity:
+    hostname: {{ desktop_autoinstall_hostname }}
+    username: {{ desktop_autoinstall_username }}
+    password: "{{ desktop_autoinstall_password_hash }}"
+  ssh:
+    install-server: true
+    allow-pw: true
+{% if desktop_authorized_keys and desktop_authorized_keys|length > 0 %}
+    authorized-keys:
+{%   for key in desktop_authorized_keys %}
+      - "{{ key }}"
+{%   endfor %}
+{% endif %}
+  packages:
+    - openssh-server
+    - curl
+    - wget
+    - git
+    - zsh
+  storage:
+    layout:
+      name: direct
+  late-commands:
+    - curtin in-target --target=/target -- systemctl enable ssh

@@ -1,0 +1,12 @@
+---
+# Desktop Retina role - Display and font configuration for HiDPI
+# Note: Most packages are already installed by desktop_update role
+desktop_retina_packages: []  # All packages now in desktop_update
+desktop_retina_scaling: 200               # percentage (e.g. 200 => 2x)
+desktop_retina_text_scaling: 1.1
+desktop_retina_font_antialiasing: "rgba"
+desktop_retina_font_hinting: "slight"
+desktop_retina_wayland: true
+desktop_retina_enable_trim: true
+desktop_retina_desktop_env: "gnome"
+

@@ -1,0 +1,4 @@
+default_workspace_root: "{{ lookup('env', 'WORKSPACE_ROOT') | default((lookup('env', 'PWD') | default('.') | realpath), true) }}"
+development_root: "{{ lookup('env', 'DEV_WORKSPACE_DIR') | default(lookup('env', 'HOME') + '/Development', true) }}"
+dotfiles_source_dir: "{{ default_workspace_root }}/legacy/dotfiles"
+

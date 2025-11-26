@@ -1,0 +1,8 @@
+- name: Prepare shell-only development environment
+  hosts: localhost
+  gather_facts: false
+  vars:
+    project_name: "{{ project | default('sample', true) }}"
+  roles:
+    - develop
+

@@ -1,0 +1,11 @@
+---
+- name: Enable periodic TRIM
+  ansible.builtin.systemd:
+    name: fstrim.timer
+    enabled: true
+    state: started
+  when: desktop_retina_enable_trim
+
+
+
+

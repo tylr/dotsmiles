@@ -1,0 +1,64 @@
+---
+- name: Compute GNOME scaling factor
+  ansible.builtin.set_fact:
+    desktop_retina_scaling_factor: "{{ ((desktop_retina_scaling | float) / 100) | round(0, 'ceil') | int }}"
+
+- name: Ensure dconf profile directory exists
+  ansible.builtin.file:
+    path: /etc/dconf/profile
+    state: directory
+    mode: "0755"
+
+- name: Configure system dconf profile
+  ansible.builtin.copy:
+    dest: /etc/dconf/profile/user
+    mode: "0644"
+    content: |
+      user-db:user
+      system-db:local
+  notify: Update dconf database
+
+- name: Ensure system dconf DB directory exists
+  ansible.builtin.file:
+    path: /etc/dconf/db/local.d
+    state: directory
+    mode: "0755"
+
+- name: Configure HiDPI scaling for GNOME
+  ansible.builtin.copy:
+    dest: /etc/dconf/db/local.d/01-retina-display
+    mode: "0644"
+    content: |
+      [org/gnome/mutter]
+      experimental-features=['scale-monitor-framebuffer']
+
+      [org/gnome/desktop/interface]
+      scaling-factor=uint32 {{ desktop_retina_scaling_factor }}
+      text-scaling-factor={{ desktop_retina_text_scaling }}
+  when: desktop_retina_desktop_env == "gnome"
+  notify: Update dconf database
+
+- name: Ensure dconf lock directory exists
+  ansible.builtin.file:
+    path: /etc/dconf/db/local.d/locks
+    state: directory
+    mode: "0755"
+
+- name: Ensure Wayland disabled when requested
+  ansible.builtin.lineinfile:
+    path: /etc/gdm3/custom.conf
+    regexp: '^#?WaylandEnable='
+    create: true
+    line: 'WaylandEnable=false'
+  when: not desktop_retina_wayland
+
+- name: Ensure Wayland allowed when enabled
+  ansible.builtin.lineinfile:
+    path: /etc/gdm3/custom.conf
+    regexp: '^WaylandEnable='
+    state: absent
+  when: desktop_retina_wayland
+
+
+
+

@@ -1,0 +1,5 @@
+workspace_root: "{{ lookup('env', 'WORKSPACE_ROOT') | default((playbook_dir | realpath) | dirname, true) }}"
+downloads_dir: "{{ workspace_root }}/.ansible-downloads"
+dist_dir: "{{ workspace_root }}/dist"
+dotfiles_source_dir: "{{ workspace_root }}/dotfiles"
+

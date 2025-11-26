@@ -1,0 +1,58 @@
+# Desktop VM Configuration - matching Docker container experience exactly
+default_workspace_root: "{{ lookup('env', 'WORKSPACE_ROOT') | default((lookup('env', 'PWD') | default('.') | realpath), true) }}"
+
+# Ubuntu ISO configuration
+ubuntu_release: "24.04.3"
+ubuntu_desktop_iso: "ubuntu-{{ ubuntu_release }}-desktop-arm64.iso"
+ubuntu_desktop_iso_url: "https://cdimage.ubuntu.com/ubuntu/releases/{{ ubuntu_release }}/release/{{ ubuntu_desktop_iso }}"
+ubuntu_desktop_checksum: "sha256:cdbf0f83ab4f7d46be767e73c59b5cbca9743dd5fb887142c96f4b2df38fa5ad"
+
+# Build paths
+desktop_artifacts_dir: "{{ (dist_dir | default(default_workspace_root + '/dist')) }}/desktop"
+desktop_downloads_dir: "{{ downloads_dir | default(default_workspace_root + '/.ansible-downloads') }}"
+desktop_manifest_path: "{{ desktop_artifacts_dir }}/manifest.json"
+desktop_log_path: "{{ desktop_artifacts_dir }}/ansible-desktop.log"
+desktop_registry_path: "{{ desktop_artifacts_dir }}/vms.json"
+
+# Autoinstall configuration
+desktop_autoinstall_enabled: true
+desktop_autoinstall_iso_suffix: "-autoinstall"
+desktop_autoinstall_iso: "{{ ubuntu_desktop_iso | regex_replace('\\.iso$', desktop_autoinstall_iso_suffix ~ '.iso') }}"
+desktop_autoinstall_hostname: "ubuntu-desktop"
+desktop_autoinstall_username: "tyler"
+desktop_autoinstall_password: "tyler"
+desktop_autoinstall_password_hash: "{{ desktop_autoinstall_password | password_hash('sha512') }}"
+
+# Autoinstall package URLs (used by postinstall.sh)
+desktop_autoinstall_vscode_deb_url: "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64"
+desktop_autoinstall_cursor_deb_url: ""
+
+# SSH keys
+desktop_authorized_keys: []
+desktop_local_private_key: ""
+desktop_local_public_key: ""
+
+# Build metadata
+desktop_build_id: "{{ lookup('vars', 'desktop_build_id') | default(lookup('pipe', 'date -u +%Y%m%d%H%M%SZ'), true) }}"
+
+# Display settings (used by postinstall.sh)
+desktop_retina_scaling: 200
+desktop_retina_text_scaling: 1.1
+desktop_retina_font_antialiasing: "rgba"
+desktop_retina_font_hinting: "slight"
+desktop_retina_wayland: true
+desktop_retina_enable_trim: true
+
+# Dotfiles and home directory sources
+desktop_dotfiles_source_dir: "{{ dotfiles_source_dir | default(default_workspace_root + '/dotfiles') }}"
+desktop_home_source_dir: "{{ lookup('env','DESKTOP_HOME_SOURCE_DIR') | default(default_workspace_root + '/dotfiles/home', true) }}"
+desktop_local_ssh_dir: "{{ lookup('env', 'DESKTOP_SSH_DIR') | default(lookup('env','HOME') + '/.ssh', true) }}"
+
+# Oh My Zsh configuration
+desktop_ohmyzsh_repo: "https://github.com/ohmyzsh/ohmyzsh.git"
+desktop_ohmyzsh_plugins:
+  - { name: "zsh-autosuggestions", repo: "https://github.com/zsh-users/zsh-autosuggestions.git" }
+  - { name: "zsh-syntax-highlighting", repo: "https://github.com/zsh-users/zsh-syntax-highlighting.git" }
+  - { name: "zsh-history-substring-search", repo: "https://github.com/zsh-users/zsh-history-substring-search.git" }
+desktop_powerlevel10k_repo: "https://github.com/romkatv/powerlevel10k.git"
+desktop_ohmyzsh_cache_dir: "{{ desktop_artifacts_dir }}/ohmyzsh"

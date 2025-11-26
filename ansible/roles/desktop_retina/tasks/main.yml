@@ -1,0 +1,16 @@
+---
+- name: Install retina-related packages
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Configure display scaling and environment
+  ansible.builtin.import_tasks: display.yml
+
+- name: Configure font rendering
+  ansible.builtin.import_tasks: fonts.yml
+
+- name: Apply performance tweaks
+  ansible.builtin.import_tasks: performance.yml
+
+
+
+

@@ -1,0 +1,10 @@
+---
+- name: Install desktop retina packages
+  ansible.builtin.apt:
+    name: "{{ desktop_retina_packages }}"
+    state: present
+    update_cache: true
+
+
+
+

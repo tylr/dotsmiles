@@ -1,0 +1,78 @@
+# Desktop Update Configuration - EXACT match to Docker container
+desktop_update_username: "{{ desktop_autoinstall_username | default('tyler') }}"
+
+# Core system packages (matching Docker container exactly)
+desktop_update_packages:
+  # System foundation
+  - ca-certificates
+  - curl
+  - wget
+  - gnupg
+  - lsb-release
+  - software-properties-common
+  - apt-transport-https
+  - locales
+  - tzdata
+  # Core dev tools
+  - build-essential
+  - git
+  - git-lfs
+  - openssh-server
+  - openssh-client
+  - rsync
+  # Shell & Terminal
+  - zsh
+  - tmux
+  - alacritty
+  # Python
+  - python3
+  - python3-pip
+  - python3-venv
+  # CLI utilities (exactly as Docker)
+  - htop
+  - ripgrep
+  - fd-find
+  - bat
+  - jq
+  - fzf
+  - zoxide
+  - tree
+  - unzip
+  - zip
+  # Network tools
+  - netcat-openbsd
+  - iproute2
+  - iputils-ping
+  - dnsutils
+  # Neovim dependencies
+  - luarocks
+  - gettext
+  # Fonts (for terminal)
+  - fonts-firacode
+  - fonts-dejavu
+  - fonts-liberation
+  - fonts-powerline
+  - powerline
+  # Docker
+  - docker.io
+  # Desktop extras
+  - gnome-tweaks
+  - mesa-utils
+  - mesa-vulkan-drivers
+
+# VS Code
+desktop_update_vscode_deb_url: "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64"
+
+# Cursor
+desktop_update_cursor_deb_url: ""
+
+# SSH keys
+desktop_update_authorized_keys: "{{ desktop_authorized_keys | default([]) }}"
+
+# Dotfiles paths (from parent desktop role)
+default_workspace_root: "{{ lookup('env', 'WORKSPACE_ROOT') | default((lookup('env', 'PWD') | default('.') | realpath), true) }}"
+desktop_update_dotfiles_source: ""
+desktop_home_source_dir: "{{ lookup('env','DESKTOP_HOME_SOURCE_DIR') | default(default_workspace_root + '/dotfiles/home', true) }}"
+desktop_local_ssh_dir: "{{ lookup('env', 'DESKTOP_SSH_DIR') | default(lookup('env','HOME') + '/.ssh', true) }}"
+desktop_ohmyzsh_cache_dir: "{{ lookup('env','DESKTOP_OHMYZSH_CACHE_DIR') | default(default_workspace_root + '/dist/desktop/ohmyzsh', true) }}"
+desktop_dotfiles_source_dir: "{{ lookup('env','DESKTOP_DOTFILES_SOURCE_DIR') | default(default_workspace_root + '/dotfiles', true) }}"

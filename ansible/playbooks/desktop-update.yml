@@ -1,0 +1,8 @@
+- name: Update managed Ubuntu Desktop artefacts
+  hosts: desktop_vms
+  gather_facts: true
+  become: true
+  roles:
+    - desktop_update
+    - desktop_retina
+

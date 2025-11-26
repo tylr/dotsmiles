@@ -1,0 +1,382 @@
+#!/bin/bash
+set -u
+set -o pipefail
+
+log_file="/var/log/autoinstall-postinstall.log"
+exec > >(tee -a "${log_file}") 2>&1
+
+timestamp() {
+  date -u +"%Y-%m-%dT%H:%M:%SZ"
+}
+
+log() {
+  echo "[$(timestamp)] $*"
+}
+
+run() {
+  local desc="$1"
+  shift
+  log "BEGIN: ${desc}"
+  "$@"
+  local rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    log "WARN : ${desc} failed with rc=${rc}"
+  else
+    log "OK   : ${desc}"
+  fi
+  return 0
+}
+
+download_and_install_deb() {
+  local label="$1"
+  local url="$2"
+  if [[ -z "${url}" ]]; then
+    log "WARN : ${label} URL empty; skipping"
+    return 0
+  fi
+  local tmp_deb
+  tmp_deb="$(mktemp "/tmp/${label// /_}.XXXXXX.deb")"
+  if run "download ${label}" curl -fsSL "${url}" -o "${tmp_deb}"; then
+    run "install ${label}" bash -c "apt-get update && (dpkg -i '${tmp_deb}' || apt-get install -f -y)"
+  else
+    log "WARN : failed to download ${label} from ${url}"
+  fi
+  rm -f "${tmp_deb}"
+}
+
+ARCH="$(dpkg --print-architecture)"
+
+install_cursor() {
+  local cursor_url="{{ desktop_autoinstall_cursor_deb_url }}"
+  if [[ -z "${cursor_url}" ]]; then
+    if [[ "${ARCH}" == "amd64" ]]; then
+      cursor_url="https://downloader.cursor.sh/linux-deb-x64.deb"
+    else
+      cursor_url="https://downloader.cursor.sh/linux-arm64.deb"
+    fi
+  fi
+  download_and_install_deb "Cursor" "${cursor_url}"
+}
+
+install_slack() {
+  if [[ "${ARCH}" == "amd64" ]]; then
+    download_and_install_deb "Slack" "https://downloads.slack-edge.com/desktop-releases/linux/x64/latest.deb"
+  else
+    log "INFO : Slack does not publish an official arm64 build; skipping."
+  fi
+}
+
+install_discord() {
+  if [[ "${ARCH}" == "amd64" ]]; then
+    download_and_install_deb "Discord" "https://discord.com/api/download?platform=linux&format=deb"
+  else
+    log "INFO : Discord does not publish an official arm64 build; skipping."
+  fi
+}
+
+install_github_desktop() {
+  local api_url="https://api.github.com/repos/shiftkey/desktop/releases/latest"
+  local asset_url
+  asset_url="$(curl -fsSL "${api_url}" | jq -r '.assets[]? | select(.name | test("arm64.*\\.deb$")) | .browser_download_url' | head -n1)"
+  if [[ -z "${asset_url}" || "${asset_url}" == "null" ]]; then
+    log "WARN : unable to determine GitHub Desktop download URL; skipping"
+    return 0
+  fi
+  download_and_install_deb "GitHub Desktop" "${asset_url}"
+}
+
+install_1password() {
+  if [[ "${ARCH}" == "amd64" ]]; then
+    run "install 1Password apt key" bash -c '
+      set -euo pipefail
+      if [[ ! -f /usr/share/keyrings/1password-archive-keyring.gpg ]]; then
+        curl -sS https://downloads.1password.com/linux/keys/1password.asc | gpg --dearmor > /usr/share/keyrings/1password-archive-keyring.gpg
+      fi
+    '
+    run "install 1Password debsig policy" bash -c '
+      set -euo pipefail
+      install -d /etc/debsig/policies/AC2D62742012EA22
+      install -d /usr/share/debsig/keyrings/AC2D62742012EA22
+      if [[ ! -f /etc/debsig/policies/AC2D62742012EA22/1password.pol ]]; then
+        curl -sS https://downloads.1password.com/linux/debian/debsig/1password.pol > /etc/debsig/policies/AC2D62742012EA22/1password.pol
+      fi
+      if [[ ! -f /usr/share/debsig/keyrings/AC2D62742012EA22/debsig.gpg ]]; then
+        curl -sS https://downloads.1password.com/linux/keys/1password.asc | gpg --dearmor > /usr/share/debsig/keyrings/AC2D62742012EA22/debsig.gpg
+      fi
+    '
+    run "configure 1Password repository" bash -c '
+      set -euo pipefail
+      echo "deb [arch=amd64 signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] https://downloads.1password.com/linux/debian/amd64 stable main" > /etc/apt/sources.list.d/1password.list
+      apt-get update
+    '
+    run "install 1Password" apt-get install -y 1password
+  else
+    run "install 1Password (arm64)" bash -c '
+      set -euo pipefail
+      if [[ -x /opt/1Password/1password ]]; then
+        exit 0
+      fi
+      tmpdir=$(mktemp -d)
+      curl -fsS https://downloads.1password.com/linux/tar/stable/aarch64/1password-latest.tar.gz -o "$tmpdir/1password.tar.gz"
+      tar -xf "$tmpdir/1password.tar.gz" -C "$tmpdir"
+      install_dir=$(find "$tmpdir" -maxdepth 1 -type d -name "1password-*" | head -n1)
+      mkdir -p /opt/1Password
+      rm -rf /opt/1Password/*
+      cp -r "$install_dir"/* /opt/1Password/
+      /opt/1Password/after-install.sh
+      rm -rf "$tmpdir"
+    '
+  fi
+}
+
+install_gcloud() {
+  local sdk_arch
+  if [[ "${ARCH}" == "amd64" ]]; then
+    sdk_arch="x86_64"
+  else
+    sdk_arch="arm"
+  fi
+  run "install Google Cloud CLI" SDK_ARCH="${sdk_arch}" bash -c '
+    set -euo pipefail
+    tmpdir=$(mktemp -d)
+    trap "rm -rf ${tmpdir}" EXIT
+    curl -fsSL "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-${SDK_ARCH}.tar.gz" -o "${tmpdir}/google-cloud-cli.tar.gz"
+    tar -xf "${tmpdir}/google-cloud-cli.tar.gz" -C "${tmpdir}"
+    rm -rf /opt/google-cloud-sdk
+    mv "${tmpdir}/google-cloud-sdk" /opt/google-cloud-sdk
+    /opt/google-cloud-sdk/install.sh --quiet
+  '
+}
+
+install_meslo_fonts() {
+  run "install MesloLGS fonts" sudo -H -u "${username}" bash -c '
+    set -euo pipefail
+    font_dir="$HOME/.local/share/fonts"
+    mkdir -p "$font_dir"
+    declare -A fonts=(
+      ["MesloLGS NF Regular.ttf"]="https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Regular.ttf"
+      ["MesloLGS NF Bold.ttf"]="https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold.ttf"
+      ["MesloLGS NF Italic.ttf"]="https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Italic.ttf"
+      ["MesloLGS NF Bold Italic.ttf"]="https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold%20Italic.ttf"
+    )
+    for name in "${!fonts[@]}"; do
+      curl -fsSL "${fonts[$name]}" -o "$font_dir/$name"
+    done
+  '
+  run "refresh font cache" fc-cache -f
+}
+
+install_oh_my_zsh_stack() {
+  run "deploy oh-my-zsh bundle" sudo -H -u "${username}" bash -c '
+    set -euo pipefail
+    rm -rf "$HOME/.oh-my-zsh"
+    if [[ -d "/cdrom/autoinstall/ohmyzsh/core" ]]; then
+      cp -a "/cdrom/autoinstall/ohmyzsh/core" "$HOME/.oh-my-zsh"
+    else
+      if ! git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$HOME/.oh-my-zsh"; then
+        rm -rf "$HOME/.oh-my-zsh"
+        RUNZSH=no KEEP_ZSHRC=yes CHSH=no sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+      fi
+    fi
+    mkdir -p "$HOME/.oh-my-zsh/custom/plugins" "$HOME/.oh-my-zsh/custom/themes"
+    if [[ -d "/cdrom/autoinstall/ohmyzsh/themes/powerlevel10k" ]]; then
+      rm -rf "$HOME/.oh-my-zsh/custom/themes/powerlevel10k"
+      cp -a "/cdrom/autoinstall/ohmyzsh/themes/powerlevel10k" "$HOME/.oh-my-zsh/custom/themes/"
+    else
+      rm -rf "$HOME/.oh-my-zsh/custom/themes/powerlevel10k"
+      git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$HOME/.oh-my-zsh/custom/themes/powerlevel10k"
+    fi
+    declare -A repos=(
+      ["zsh-autosuggestions"]="/cdrom/autoinstall/ohmyzsh/plugins/zsh-autosuggestions"
+      ["zsh-syntax-highlighting"]="/cdrom/autoinstall/ohmyzsh/plugins/zsh-syntax-highlighting"
+      ["zsh-history-substring-search"]="/cdrom/autoinstall/ohmyzsh/plugins/zsh-history-substring-search"
+    )
+    for name in "${!repos[@]}"; do
+      plugin_dir="$HOME/.oh-my-zsh/custom/plugins/${name}"
+      rm -rf "$plugin_dir"
+      if [[ -d "${repos[$name]}" ]]; then
+        cp -a "${repos[$name]}" "$plugin_dir"
+      else
+        case "$name" in
+          zsh-autosuggestions) git clone --depth=1 https://github.com/zsh-users/zsh-autosuggestions "$plugin_dir" ;;
+          zsh-syntax-highlighting) git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting "$plugin_dir" ;;
+          zsh-history-substring-search) git clone --depth=1 https://github.com/zsh-users/zsh-history-substring-search "$plugin_dir" ;;
+        esac
+      fi
+    done
+    if [[ ! -f "$HOME/.oh-my-zsh/oh-my-zsh.sh" ]]; then
+      echo "WARN: oh-my-zsh bundle missing core script; creating stub" >&2
+      mkdir -p "$HOME/.oh-my-zsh"
+      cat <<'EOF' > "$HOME/.oh-my-zsh/oh-my-zsh.sh"
+#!/bin/sh
+return 0
+EOF
+      chmod +x "$HOME/.oh-my-zsh/oh-my-zsh.sh"
+    fi
+  '
+  run "write .zshrc" sudo -H -u "${username}" bash -c 'cat <<'"'"'ZRC'"'"' > "$HOME/.zshrc"
+export ZSH="$HOME/.oh-my-zsh"
+export ZSH_DISABLE_COMPFIX=true
+export DISABLE_ZSH_NEWUSER_MESSAGE=true
+ZSH_THEME="powerlevel10k/powerlevel10k"
+plugins=(git zsh-autosuggestions zsh-syntax-highlighting zsh-history-substring-search)
+if [ -f "$ZSH/oh-my-zsh.sh" ]; then
+  source "$ZSH/oh-my-zsh.sh"
+else
+  echo "[oh-my-zsh] warning: \$ZSH/oh-my-zsh.sh not found" >&2
+fi
+[[ -f $HOME/.config/zsh/theme.zsh ]] && source $HOME/.config/zsh/theme.zsh
+[[ -f $HOME/.config/zsh/aliases.zsh ]] && source $HOME/.config/zsh/aliases.zsh
+[[ -f $HOME/.config/zsh/plugins.zsh ]] && source $HOME/.config/zsh/plugins.zsh
+[[ -f $HOME/.p10k.zsh ]] && source $HOME/.p10k.zsh
+ZRC'
+  if command -v chsh >/dev/null 2>&1; then
+    run "set default shell to zsh" chsh -s "$(command -v zsh)" "${username}"
+  fi
+}
+
+install_coded_cli() {
+  if command -v npm >/dev/null 2>&1; then
+    if run "install coded CLI via npm" npm install -g @openai/coded; then
+      return 0
+    else
+      log "WARN : coded CLI npm package not available; skipping."
+    fi
+  else
+    log "INFO : npm not installed; skipping coded CLI install (see https://developers.openai.com/codex/cli/)."
+  fi
+}
+
+username="{{ desktop_autoinstall_username }}"
+password_plain="{{ desktop_autoinstall_password }}"
+home_dir="/home/${username}"
+export DEBIAN_FRONTEND=noninteractive
+
+scaling_factor="{{ ((desktop_retina_scaling | float) / 100) | round(0, 'ceil') | int }}"
+text_scale="{{ desktop_retina_text_scaling }}"
+font_antialias="{{ desktop_retina_font_antialiasing }}"
+font_hint="{{ desktop_retina_font_hinting }}"
+wayland_enabled="{{ 'true' if desktop_retina_wayland else 'false' }}"
+trim_enabled="{{ 'true' if desktop_retina_enable_trim else 'false' }}"
+
+log "Postinstall start"
+
+if ! id -u "${username}" >/dev/null 2>&1; then
+  run "create user ${username}" adduser --disabled-password --gecos "" "${username}"
+else
+  log "User ${username} already exists"
+fi
+
+run "set password for ${username}" bash -c "printf '%s:%s\n' '${username}' '${password_plain}' | chpasswd"
+run "ensure sudo group for ${username}" usermod -aG sudo "${username}"
+run "ensure docker group for ${username}" usermod -aG docker "${username}"
+
+run "create home directory ${home_dir}" mkdir -p "${home_dir}"
+run "enable ssh service" systemctl enable ssh
+run "restart ssh service" systemctl restart ssh
+
+run "ensure dconf profile directory" mkdir -p /etc/dconf/profile
+run "configure dconf profile" bash -c "cat <<'EOF' >/etc/dconf/profile/user
+user-db:user
+system-db:local
+EOF"
+run "ensure dconf db directory" mkdir -p /etc/dconf/db/local.d
+run "configure HiDPI scaling" bash -c "cat <<'EOF' >/etc/dconf/db/local.d/01-retina-display
+[org/gnome/mutter]
+experimental-features=['scale-monitor-framebuffer']
+
+[org/gnome/desktop/interface]
+scaling-factor=uint32 ${scaling_factor}
+text-scaling-factor=${text_scale}
+EOF"
+run "configure font rendering defaults" bash -c "cat <<'EOF' >/etc/dconf/db/local.d/02-fonts
+[org/gnome/settings-daemon/plugins/xsettings]
+antialiasing='${font_antialias}'
+hinting='${font_hint}'
+EOF"
+run "ensure dconf locks directory" mkdir -p /etc/dconf/db/local.d/locks
+run "refresh dconf database" dconf update
+
+run "ensure gdm custom.conf exists" bash -c "mkdir -p /etc/gdm3 && touch /etc/gdm3/custom.conf"
+if [[ "${wayland_enabled}" == "true" ]]; then
+  run "allow Wayland" bash -c "sed -i '/^WaylandEnable=/d' /etc/gdm3/custom.conf"
+else
+  run "disable Wayland" bash -c "if grep -q '^WaylandEnable=' /etc/gdm3/custom.conf; then sed -i 's/^WaylandEnable=.*/WaylandEnable=false/' /etc/gdm3/custom.conf; else echo 'WaylandEnable=false' >> /etc/gdm3/custom.conf; fi"
+fi
+
+if [[ "${trim_enabled}" == "true" ]]; then
+  run "enable periodic TRIM" systemctl enable --now fstrim.timer
+fi
+
+vscode_url="{{ desktop_autoinstall_vscode_deb_url }}"
+if [[ -n "${vscode_url}" ]]; then
+  download_and_install_deb "VS Code" "${vscode_url}"
+else
+  log "VS Code download URL not configured; skipping"
+fi
+
+install_cursor
+install_slack
+install_discord
+install_github_desktop
+install_1password
+install_gcloud
+
+if [[ -d "/cdrom/autoinstall/home" ]]; then
+  run "sync managed home bundle" rsync -a "/cdrom/autoinstall/home/" "${home_dir}/"
+fi
+
+if [[ -d "/cdrom/autoinstall/dotfiles" ]]; then
+  run "sync legacy dotfiles" rsync -a "/cdrom/autoinstall/dotfiles/" "${home_dir}/"
+fi
+
+if [[ -d "/cdrom/autoinstall/ssh" ]]; then
+  run "copy SSH keys" rsync -a "/cdrom/autoinstall/ssh/" "${home_dir}/.ssh/"
+fi
+
+run "ensure .ssh directory exists" bash -c "mkdir -p '${home_dir}/.ssh' && chmod 700 '${home_dir}/.ssh'"
+run "ensure authorized_keys placeholder" bash -c "touch '${home_dir}/.ssh/authorized_keys' && chmod 600 '${home_dir}/.ssh/authorized_keys'"
+run "set SSH key permissions" bash -c "find '${home_dir}/.ssh' -type f -name '*.pub' -exec chmod 644 {} \; -o -type f ! -name '*.pub' -exec chmod 600 {} \;"
+
+install_meslo_fonts
+install_oh_my_zsh_stack
+install_coded_cli
+run "disable zsh newuser wizard" bash -c "echo 'return 0' > /etc/zsh/newuser.zsh"
+
+run "configure HiDPI environment variables" bash -c "grep -q 'GDK_SCALE' '${home_dir}/.profile' || printf '\nexport GDK_SCALE=${scaling_factor}\nexport GDK_DPI_SCALE=1.0\nexport QT_AUTO_SCREEN_SCALE_FACTOR=1\n' >> '${home_dir}/.profile'"
+run "configure Alacritty defaults" bash -c "mkdir -p '${home_dir}/.config/alacritty' && cat > '${home_dir}/.config/alacritty/alacritty.toml' <<'ALAC'
+[font]
+size = 13.0
+
+[font.normal]
+family = "MesloLGS NF"
+style = "Regular"
+
+[font.bold]
+family = "MesloLGS NF"
+style = "Bold"
+
+[font.italic]
+family = "MesloLGS NF"
+style = "Italic"
+
+[font.bold_italic]
+family = "MesloLGS NF"
+style = "Bold Italic"
+
+[window]
+dynamic_padding = true
+
+[window.padding]
+x = 12
+y = 12
+
+[env]
+TERM = "xterm-256color"
+ALAC"
+
+run "chown home directory" chown -R "${username}:${username}" "${home_dir}"
+
+log "Postinstall completed"
+exit 0
+

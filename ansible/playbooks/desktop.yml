@@ -1,0 +1,6 @@
+- name: Build global Ubuntu Desktop artefacts
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - desktop
+

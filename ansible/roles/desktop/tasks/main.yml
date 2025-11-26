@@ -1,0 +1,374 @@
+- name: Resolve build paths and timestamp
+  ansible.builtin.set_fact:
+    desktop_workspace_root: "{{ default_workspace_root }}"
+    desktop_iso_cache: "{{ desktop_downloads_dir }}/{{ ubuntu_desktop_iso }}"
+    desktop_iso_target: "{{ desktop_artifacts_dir }}/{{ ubuntu_desktop_iso }}"
+    desktop_autoinstall_iso_target: "{{ desktop_artifacts_dir }}/{{ desktop_autoinstall_iso }}"
+    desktop_dotfiles_source: "{{ desktop_dotfiles_source_dir }}"
+    desktop_timestamp: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+    desktop_build_release_dir: "{{ desktop_artifacts_dir }}/releases/{{ desktop_build_id }}"
+
+- name: Ensure local staging directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ desktop_downloads_dir }}"
+    - "{{ desktop_artifacts_dir }}"
+    - "{{ desktop_artifacts_dir }}/dotfiles"
+
+- name: Check for dotfiles source
+  ansible.builtin.stat:
+    path: "{{ desktop_dotfiles_source }}"
+  register: desktop_dotfiles_src
+  failed_when: false
+
+- name: Download Ubuntu Desktop ISO (cached)
+  ansible.builtin.get_url:
+    url: "{{ ubuntu_desktop_iso_url }}"
+    dest: "{{ desktop_iso_cache }}"
+    mode: "0644"
+    tmp_dest: "{{ desktop_downloads_dir }}"
+    checksum: "{{ ubuntu_desktop_checksum | default(omit) }}"
+
+- name: Copy ISO into artefact directory
+  ansible.builtin.copy:
+    src: "{{ desktop_iso_cache }}"
+    dest: "{{ desktop_iso_target }}"
+    mode: "0644"
+    remote_src: true
+
+- name: Prepare autoinstall artefacts
+  when: desktop_autoinstall_enabled | bool
+  block:
+    - name: Create autoinstall staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: autoinstall-staging-
+      register: desktop_autoinstall_staging
+
+    - name: Ensure autoinstall structure exists
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}/autoinstall"
+        state: directory
+        mode: "0755"
+
+    - name: Ensure autoinstall home directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}/autoinstall/home"
+        state: directory
+        mode: "0755"
+
+    - name: Ensure autoinstall ssh directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}/autoinstall/ssh"
+        state: directory
+        mode: "0700"
+
+    - name: Check managed home bundle source
+      ansible.builtin.stat:
+        path: "{{ desktop_home_source_dir }}"
+      register: desktop_home_src
+      failed_when: false
+
+    - name: Check host SSH directory
+      ansible.builtin.stat:
+        path: "{{ desktop_local_ssh_dir }}"
+      register: desktop_host_ssh
+      failed_when: false
+
+    - name: Stage dotfiles for autoinstall
+      ansible.builtin.shell: >
+        rsync -a "{{ desktop_dotfiles_source }}/" "{{ desktop_autoinstall_staging.path }}/autoinstall/dotfiles/"
+      args:
+        executable: /bin/bash
+      when:
+        - desktop_dotfiles_src.stat.exists | default(false)
+        - desktop_dotfiles_src.stat.isdir | default(false)
+
+    - name: Stage home template for autoinstall
+      ansible.builtin.shell: >
+        rsync -a "{{ desktop_home_source_dir }}/" "{{ desktop_autoinstall_staging.path }}/autoinstall/home/"
+      args:
+        executable: /bin/bash
+      when:
+        - desktop_home_src.stat.exists | default(false)
+        - desktop_home_src.stat.isdir | default(false)
+
+    - name: Stage host SSH keys for autoinstall
+      ansible.builtin.shell: >
+        rsync -a "{{ desktop_local_ssh_dir }}/" "{{ desktop_autoinstall_staging.path }}/autoinstall/ssh/"
+      args:
+        executable: /bin/bash
+      when:
+        - desktop_host_ssh.stat.isdir | default(false)
+
+    - name: Ensure oh-my-zsh staging directories exist
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}/autoinstall/ohmyzsh/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - core
+        - plugins
+        - themes
+
+    - name: Clone oh-my-zsh repository into staging
+      ansible.builtin.git:
+        repo: "{{ desktop_ohmyzsh_repo }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/ohmyzsh/core"
+        depth: 1
+        version: master
+
+    - name: Clone oh-my-zsh plugins into staging
+      ansible.builtin.git:
+        repo: "{{ item.repo }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/ohmyzsh/plugins/{{ item.name }}"
+        depth: 1
+        version: master
+      loop: "{{ desktop_ohmyzsh_plugins }}"
+
+    - name: Clone powerlevel10k theme into staging
+      ansible.builtin.git:
+        repo: "{{ desktop_powerlevel10k_repo }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/ohmyzsh/themes/powerlevel10k"
+        depth: 1
+        version: master
+
+    - name: Ensure local oh-my-zsh cache directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_ohmyzsh_cache_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Sync oh-my-zsh bundle into cache
+      ansible.builtin.copy:
+        src: "{{ desktop_autoinstall_staging.path }}/autoinstall/ohmyzsh/"
+        dest: "{{ desktop_ohmyzsh_cache_dir }}/"
+        mode: preserve
+        remote_src: true
+
+    - name: Check local private SSH key path
+      ansible.builtin.stat:
+        path: "{{ desktop_local_private_key }}"
+      register: desktop_local_private_key_stat
+      when: desktop_local_private_key | length > 0
+
+    - name: Check local public SSH key path
+      ansible.builtin.stat:
+        path: "{{ desktop_local_public_key }}"
+      register: desktop_local_public_key_stat
+      when: desktop_local_public_key | length > 0
+
+    - name: Ensure SSH staging directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}/autoinstall/ssh"
+        state: directory
+        mode: "0700"
+      when:
+        - desktop_local_private_key_stat is defined
+        - desktop_local_private_key_stat.stat.exists | default(false)
+
+    - name: Stage private SSH key
+      ansible.builtin.copy:
+        src: "{{ desktop_local_private_key }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/ssh/{{ desktop_local_private_key | basename }}"
+        mode: "0600"
+      when:
+        - desktop_local_private_key_stat is defined
+        - desktop_local_private_key_stat.stat.exists | default(false)
+
+    - name: Stage public SSH key
+      ansible.builtin.copy:
+        src: "{{ desktop_local_public_key }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/ssh/{{ desktop_local_public_key | basename }}"
+        mode: "0644"
+      when:
+        - desktop_local_public_key_stat is defined
+        - desktop_local_public_key_stat.stat.exists | default(false)
+
+    - name: Render autoinstall templates
+      ansible.builtin.template:
+        src: "autoinstall/{{ item.src }}"
+        dest: "{{ desktop_autoinstall_staging.path }}/autoinstall/{{ item.dest }}"
+        mode: "{{ item.mode | default('0644') }}"
+      loop:
+        - { src: "user-data.j2", dest: "user-data" }
+        - { src: "meta-data.j2", dest: "meta-data" }
+        - { src: "postinstall.sh.j2", dest: "postinstall.sh", mode: "0755" }
+
+    - name: Detect optional loopback configuration
+      ansible.builtin.command:
+        argv:
+          - xorriso
+          - -indev
+          - "{{ desktop_iso_target }}"
+          - -find
+          - /boot/grub
+          - -name
+          - loopback.cfg
+          - -print
+      register: desktop_grub_loopback_check
+      changed_when: false
+      failed_when: false
+
+    - name: Determine GRUB files to patch
+      ansible.builtin.set_fact:
+        desktop_grub_files: >-
+          {{ ['grub.cfg'] + ([ 'loopback.cfg' ] if desktop_grub_loopback_check.stdout | trim | length > 0 else []) }}
+
+    - name: Build autoinstall ISO argument list
+      ansible.builtin.set_fact:
+        desktop_autoinstall_xorriso_args: >-
+          {% set args = ['xorriso',
+                          '-indev', desktop_iso_target,
+                          '-outdev', desktop_autoinstall_iso_target,
+                          '-boot_image', 'any', 'replay',
+                          '-map', desktop_autoinstall_staging.path ~ '/autoinstall', 'autoinstall'] %}
+          {% for cfg in desktop_grub_files %}
+          {%   set _ = args.extend(['-map', desktop_autoinstall_staging.path ~ '/' ~ cfg, 'boot/grub/' ~ cfg]) %}
+          {% endfor %}
+          {{ args | to_json }}
+
+    - name: Remove existing autoinstall ISO
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_iso_target }}"
+        state: absent
+
+    - name: Extract GRUB configuration
+      ansible.builtin.command:
+        argv:
+          - xorriso
+          - -osirrox
+          - "on"
+          - -indev
+          - "{{ desktop_iso_target }}"
+          - -extract
+          - /boot/grub/{{ item }}
+          - "{{ desktop_autoinstall_staging.path }}/{{ item }}"
+      loop: "{{ desktop_grub_files }}"
+
+    - name: Inject autoinstall kernel args
+      ansible.builtin.replace:
+        path: "{{ desktop_autoinstall_staging.path }}/{{ item }}"
+        regexp: '(linux\s+/casper/[^\s]+\s+.*) ---'
+        replace: '\1 autoinstall ds=nocloud\\;s=/cdrom/autoinstall/ ---'
+      loop: "{{ desktop_grub_files }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Force GRUB timeout to zero
+      ansible.builtin.replace:
+        path: "{{ desktop_autoinstall_staging.path }}/{{ item }}"
+        regexp: '^(set timeout=).*$'
+        replace: '\g<1>0'
+      loop: "{{ desktop_grub_files }}"
+
+    - name: Ensure GRUB timeout style hidden
+      ansible.builtin.lineinfile:
+        path: "{{ desktop_autoinstall_staging.path }}/{{ item }}"
+        regexp: '^set timeout_style='
+        line: 'set timeout_style=hidden'
+        insertafter: '^set default='
+      loop: "{{ desktop_grub_files }}"
+
+    - name: Ensure GRUB hidden timeout
+      ansible.builtin.lineinfile:
+        path: "{{ desktop_autoinstall_staging.path }}/{{ item }}"
+        regexp: '^set hidden_timeout='
+        line: 'set hidden_timeout=0'
+        insertafter: '^set timeout_style='
+      loop: "{{ desktop_grub_files }}"
+
+    - name: Build autoinstall ISO
+      ansible.builtin.command:
+        argv: "{{ desktop_autoinstall_xorriso_args | from_json }}"
+
+    - name: Clean autoinstall staging directory
+      ansible.builtin.file:
+        path: "{{ desktop_autoinstall_staging.path }}"
+        state: absent
+
+- name: Sync shared dotfiles into artefact folder (if present)
+  ansible.builtin.shell: >
+    rsync -a --delete "{{ desktop_dotfiles_source }}/" "{{ desktop_artifacts_dir }}/dotfiles/"
+  args:
+    executable: /bin/bash
+  when:
+    - desktop_dotfiles_source is defined
+    - desktop_dotfiles_src.stat.exists | default(false)
+    - desktop_dotfiles_src.stat.isdir | default(false)
+
+- name: Collect autoinstall ISO checksum
+  ansible.builtin.stat:
+    path: "{{ desktop_autoinstall_iso_target }}"
+    checksum_algorithm: sha256
+  register: desktop_autoinstall_stat
+  when: desktop_autoinstall_enabled | bool
+
+- name: Ensure versioned release directory exists
+  ansible.builtin.file:
+    path: "{{ desktop_build_release_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy base ISO into release directory
+  ansible.builtin.copy:
+    src: "{{ desktop_iso_target }}"
+    dest: "{{ desktop_build_release_dir }}/{{ ubuntu_desktop_iso }}"
+    mode: "0644"
+    remote_src: true
+
+- name: Copy autoinstall ISO into release directory
+  ansible.builtin.copy:
+    src: "{{ desktop_autoinstall_iso_target }}"
+    dest: "{{ desktop_build_release_dir }}/{{ desktop_autoinstall_iso }}"
+    mode: "0644"
+    remote_src: true
+  when: desktop_autoinstall_enabled | bool
+
+- name: Build manifest structure
+  ansible.builtin.set_fact:
+    desktop_manifest:
+      build_id: "{{ desktop_build_id }}"
+      built_at: "{{ desktop_timestamp }}"
+      ubuntu_release: "{{ ubuntu_release }}"
+      iso:
+        name: "{{ ubuntu_desktop_iso }}"
+        path: "{{ desktop_iso_target }}"
+        url: "{{ ubuntu_desktop_iso_url }}"
+      dotfiles_copied: "{{ desktop_dotfiles_src.stat.isdir | default(false) }}"
+      workspace_root: "{{ desktop_workspace_root }}"
+      authorized_keys: "{{ desktop_authorized_keys }}"
+      local_private_key_path: "{{ desktop_local_private_key }}"
+      release_dir: "{{ desktop_build_release_dir }}"
+
+- name: Extend manifest with autoinstall details
+  ansible.builtin.set_fact:
+    desktop_manifest: >-
+      {% set auto = {'name': desktop_autoinstall_iso, 'path': desktop_autoinstall_iso_target} %}
+      {% if desktop_autoinstall_stat is defined and desktop_autoinstall_stat.stat is defined and desktop_autoinstall_stat.stat.checksum is defined %}
+      {%   set _ = auto.update({'checksum': desktop_autoinstall_stat.stat.checksum}) %}
+      {% endif %}
+      {{ desktop_manifest | combine({'autoinstall': auto}) }}
+  when: desktop_autoinstall_enabled | bool
+
+- name: Normalise manifest data structure
+  ansible.builtin.set_fact:
+    desktop_manifest: "{{ desktop_manifest if desktop_manifest is mapping else desktop_manifest | from_yaml }}"
+
+- name: Write build manifest
+  ansible.builtin.copy:
+    dest: "{{ desktop_manifest_path }}"
+    mode: "0644"
+    content: |
+      {{ desktop_manifest | to_json }}
+
+- name: Append provisioning log entry
+  ansible.builtin.lineinfile:
+    path: "{{ desktop_log_path }}"
+    create: true
+    mode: "0644"
+    line: "[{{ desktop_timestamp }}] desktop artefacts prepared at {{ desktop_artifacts_dir }} (build_id={{ desktop_build_id }})"
+

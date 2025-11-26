@@ -1,0 +1,213 @@
+# Optimized Ubuntu Development Environment
+# Feature-complete container with nvim, Oh My Zsh, AWS/GCloud, Codex CLI
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8 \
+    TZ=UTC \
+    TERM=xterm-256color
+
+# ============================================================================
+# System Foundation & Core Utilities
+# ============================================================================
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        wget \
+        gnupg \
+        lsb-release \
+        software-properties-common \
+        apt-transport-https \
+        locales \
+        tzdata && \
+    locale-gen en_US.UTF-8 && \
+    rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# Node.js 22.x Repository (for Codex CLI and modern tooling)
+# ============================================================================
+RUN install -m 0755 -d /etc/apt/keyrings && \
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | \
+        gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg && \
+    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+        > /etc/apt/sources.list.d/nodesource.list
+
+# ============================================================================
+# Development Essentials & Modern Shell Tools
+# ============================================================================
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        # Core dev tools
+        build-essential \
+        git \
+        git-lfs \
+        ssh \
+        openssh-client \
+        rsync \
+        # Shell & Terminal
+        zsh \
+        tmux \
+        # Python & Node for neovim
+        python3 \
+        python3-pip \
+        python3-venv \
+        nodejs \
+        # Utilities
+        htop \
+        ripgrep \
+        fd-find \
+        bat \
+        jq \
+        fzf \
+        zoxide \
+        tree \
+        unzip \
+        zip \
+        # Network & Cloud readiness
+        netcat-openbsd \
+        iproute2 \
+        iputils-ping \
+        dnsutils \
+        # Required for nvim plugins
+        luarocks \
+        gettext && \
+    rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# Install Neovim 0.10+ (from official tarball)
+# ============================================================================
+RUN ARCH=$(uname -m) && \
+    if [ "$ARCH" = "aarch64" ]; then \
+        NVIM_ARCH="linux-arm64"; \
+    else \
+        NVIM_ARCH="linux64"; \
+    fi && \
+    curl -LO "https://github.com/neovim/neovim/releases/latest/download/nvim-${NVIM_ARCH}.tar.gz" && \
+    tar -xzf "nvim-${NVIM_ARCH}.tar.gz" && \
+    mv "nvim-${NVIM_ARCH}" /opt/nvim && \
+    ln -s /opt/nvim/bin/nvim /usr/local/bin/nvim && \
+    rm "nvim-${NVIM_ARCH}.tar.gz"
+
+# ============================================================================
+# Install eza (modern replacement for exa)
+# ============================================================================
+RUN mkdir -p /etc/apt/keyrings && \
+    wget -qO- https://raw.githubusercontent.com/eza-community/eza/main/deb.asc | \
+    gpg --dearmor -o /etc/apt/keyrings/gierens.gpg && \
+    echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" | \
+    tee /etc/apt/sources.list.d/gierens.list && \
+    chmod 644 /etc/apt/keyrings/gierens.gpg /etc/apt/sources.list.d/gierens.list && \
+    apt-get update && \
+    apt-get install -y eza && \
+    rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# Install Google Cloud CLI
+# ============================================================================
+RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+        | tee -a /etc/apt/sources.list.d/google-cloud-sdk.list && \
+    curl https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+        | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg && \
+    apt-get update && \
+    apt-get install -y google-cloud-cli && \
+    rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# Install AWS CLI v2
+# ============================================================================
+RUN ARCH=$(uname -m) && \
+    if [ "$ARCH" = "aarch64" ]; then \
+        AWSCLI_ARCH="aarch64"; \
+    else \
+        AWSCLI_ARCH="x86_64"; \
+    fi && \
+    curl "https://awscli.amazonaws.com/awscli-exe-linux-${AWSCLI_ARCH}.zip" -o "awscliv2.zip" && \
+    unzip awscliv2.zip && \
+    ./aws/install && \
+    rm -rf aws awscliv2.zip
+
+# ============================================================================
+# Install OpenAI Codex CLI
+# ============================================================================
+RUN npm install -g @openai/codex && \
+    npm cache clean --force
+
+# ============================================================================
+# Setup Developer User (non-root)
+# ============================================================================
+RUN useradd -m -s /bin/zsh -G sudo,root dev && \
+    echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# ============================================================================
+# Install Oh My Zsh + Plugins (for root first, then copy to dev)
+# ============================================================================
+RUN sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended && \
+    git clone --depth=1 https://github.com/zsh-users/zsh-autosuggestions \
+        /root/.oh-my-zsh/custom/plugins/zsh-autosuggestions && \
+    git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting \
+        /root/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting && \
+    git clone --depth=1 https://github.com/zsh-users/zsh-history-substring-search \
+        /root/.oh-my-zsh/custom/plugins/zsh-history-substring-search && \
+    git clone --depth=1 https://github.com/romkatv/powerlevel10k \
+        /root/.oh-my-zsh/custom/themes/powerlevel10k
+
+# ============================================================================
+# Copy Host Dotfiles (zsh, nvim, p10k)
+# ============================================================================
+COPY dotfiles/zsh/.zshrc /root/.zshrc
+COPY dotfiles/zsh/.p10k.zsh /root/.p10k.zsh
+COPY dotfiles/zsh /root/.config/zsh
+COPY dotfiles/nvim /root/.config/nvim
+
+# ============================================================================
+# Replicate dotfiles for dev user
+# ============================================================================
+RUN mkdir -p /home/dev/.config && \
+    cp /root/.zshrc /home/dev/.zshrc && \
+    cp /root/.p10k.zsh /home/dev/.p10k.zsh && \
+    cp -r /root/.config/zsh /home/dev/.config/ && \
+    cp -r /root/.config/nvim /home/dev/.config/ && \
+    cp -r /root/.oh-my-zsh /home/dev/.oh-my-zsh && \
+    chown -R dev:dev /home/dev
+
+# ============================================================================
+# Pre-install Neovim plugins for dev user
+# ============================================================================
+RUN mkdir -p /home/dev/.local/share/nvim /home/dev/.local/state/nvim /home/dev/.cache/nvim && \
+    chown -R dev:dev /home/dev/.local /home/dev/.cache && \
+    su - dev -c 'nvim --headless "+Lazy! sync" +qa 2>&1' || true && \
+    su - dev -c 'nvim --headless "+TSUpdateSync" +qa 2>&1' || true
+
+# ============================================================================
+# Prepare workspace mount point
+# ============================================================================
+RUN mkdir -p /workspace && chown dev:dev /workspace
+
+# ============================================================================
+# Setup SSH directory for key forwarding
+# ============================================================================
+RUN mkdir -p /home/dev/.ssh && \
+    chmod 700 /home/dev/.ssh && \
+    ssh-keyscan github.com gitlab.com bitbucket.org >> /home/dev/.ssh/known_hosts 2>/dev/null && \
+    chown -R dev:dev /home/dev/.ssh
+
+# ============================================================================
+# Install Powerline Fonts (for beautiful terminal)
+# ============================================================================
+RUN git clone --depth=1 https://github.com/powerline/fonts.git /tmp/fonts && \
+    cd /tmp/fonts && \
+    ./install.sh && \
+    cd / && \
+    rm -rf /tmp/fonts
+
+# ============================================================================
+# Final Setup
+# ============================================================================
+WORKDIR /workspace
+USER dev
+
+# Set entrypoint to zsh for interactive development
+CMD ["zsh"]
+

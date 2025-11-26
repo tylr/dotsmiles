@@ -1,0 +1,558 @@
+# Desktop Update - Exact match to Docker container experience
+# This role transforms a minimal Ubuntu install into a fully-featured dev environment
+
+# ==============================================================================
+# Cleanup broken repos first
+# ==============================================================================
+- name: Remove broken 1Password repository
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/1password.list
+    state: absent
+
+# ==============================================================================
+# System Foundation
+# ==============================================================================
+- name: Generate locale
+  community.general.locale_gen:
+    name: en_US.UTF-8
+    state: present
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install core system packages
+  ansible.builtin.apt:
+    name: "{{ desktop_update_packages }}"
+    state: present
+    install_recommends: false
+
+# ==============================================================================
+# Node.js 22.x (for Codex CLI and modern tooling)
+# ==============================================================================
+- name: Add NodeSource GPG key
+  ansible.builtin.shell: |
+    set -euo pipefail
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | \
+      gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+  args:
+    creates: /etc/apt/keyrings/nodesource.gpg
+    executable: /bin/bash
+
+- name: Add NodeSource repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/nodesource.list
+    content: "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main\n"
+    mode: "0644"
+
+- name: Install Node.js
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+    update_cache: true
+
+# ==============================================================================
+# Neovim 0.10+ (from official tarball - exactly as Docker)
+# ==============================================================================
+- name: Install Neovim from tarball
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ARCH=$(uname -m)
+    if [ "$ARCH" = "aarch64" ]; then
+      NVIM_ARCH="linux-arm64"
+    else
+      NVIM_ARCH="linux64"
+    fi
+    curl -LO "https://github.com/neovim/neovim/releases/latest/download/nvim-${NVIM_ARCH}.tar.gz"
+    rm -rf /opt/nvim
+    tar -xzf "nvim-${NVIM_ARCH}.tar.gz"
+    mv "nvim-${NVIM_ARCH}" /opt/nvim
+    ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
+    rm "nvim-${NVIM_ARCH}.tar.gz"
+  args:
+    creates: /opt/nvim/bin/nvim
+    executable: /bin/bash
+
+# ==============================================================================
+# eza (modern ls replacement - exactly as Docker)
+# ==============================================================================
+- name: Add eza GPG key and repository
+  ansible.builtin.shell: |
+    set -euo pipefail
+    mkdir -p /etc/apt/keyrings
+    wget -qO- https://raw.githubusercontent.com/eza-community/eza/main/deb.asc | \
+      gpg --dearmor -o /etc/apt/keyrings/gierens.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/gierens.gpg] http://deb.gierens.de stable main" | \
+      tee /etc/apt/sources.list.d/gierens.list
+    chmod 644 /etc/apt/keyrings/gierens.gpg /etc/apt/sources.list.d/gierens.list
+  args:
+    creates: /etc/apt/keyrings/gierens.gpg
+    executable: /bin/bash
+
+- name: Install eza
+  ansible.builtin.apt:
+    name: eza
+    state: present
+    update_cache: true
+
+# ==============================================================================
+# Google Cloud CLI (tarball for arm64 compatibility)
+# ==============================================================================
+- name: Install Google Cloud CLI
+  ansible.builtin.shell: |
+    set -euo pipefail
+    case "$(uname -m)" in
+      x86_64|amd64) sdk_arch="x86_64" ;;
+      *) sdk_arch="arm" ;;
+    esac
+    tmpdir=$(mktemp -d)
+    trap "rm -rf ${tmpdir}" EXIT
+    curl -fsSL "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-${sdk_arch}.tar.gz" \
+      -o "${tmpdir}/google-cloud-cli.tar.gz"
+    tar -xf "${tmpdir}/google-cloud-cli.tar.gz" -C "${tmpdir}"
+    rm -rf /opt/google-cloud-sdk
+    mv "${tmpdir}/google-cloud-sdk" /opt/google-cloud-sdk
+    /opt/google-cloud-sdk/install.sh --quiet --path-update=false
+  args:
+    creates: /opt/google-cloud-sdk/bin/gcloud
+    executable: /bin/bash
+
+# ==============================================================================
+# AWS CLI v2 (exactly as Docker)
+# ==============================================================================
+- name: Install AWS CLI v2
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ARCH=$(uname -m)
+    if [ "$ARCH" = "aarch64" ]; then
+      AWSCLI_ARCH="aarch64"
+    else
+      AWSCLI_ARCH="x86_64"
+    fi
+    tmpdir=$(mktemp -d)
+    trap "rm -rf ${tmpdir}" EXIT
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWSCLI_ARCH}.zip" -o "${tmpdir}/awscliv2.zip"
+    cd "${tmpdir}"
+    unzip -q awscliv2.zip
+    ./aws/install --update
+  args:
+    creates: /usr/local/bin/aws
+    executable: /bin/bash
+
+# ==============================================================================
+# OpenAI Codex CLI (exactly as Docker)
+# ==============================================================================
+- name: Install OpenAI Codex CLI
+  ansible.builtin.shell: |
+    npm install -g @openai/codex
+    npm cache clean --force
+  args:
+    creates: /usr/bin/codex
+    executable: /bin/bash
+  failed_when: false
+
+# ==============================================================================
+# VS Code
+# ==============================================================================
+- name: Download VS Code
+  ansible.builtin.get_url:
+    url: "{{ desktop_update_vscode_deb_url }}"
+    dest: /tmp/vscode.deb
+    mode: "0644"
+  when: desktop_update_vscode_deb_url | default('') | length > 0
+
+- name: Install VS Code
+  ansible.builtin.apt:
+    deb: /tmp/vscode.deb
+  when: desktop_update_vscode_deb_url | default('') | length > 0
+  failed_when: false
+
+# ==============================================================================
+# 1Password (GUI + CLI)
+# ==============================================================================
+- name: Install 1Password GUI (arm64)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if [ -x /opt/1Password/1password ]; then
+      echo "1Password already installed"
+      exit 0
+    fi
+    tmpdir=$(mktemp -d)
+    trap "rm -rf ${tmpdir}" EXIT
+    curl -fsS https://downloads.1password.com/linux/tar/stable/aarch64/1password-latest.tar.gz -o "$tmpdir/1password.tar.gz"
+    tar -xf "$tmpdir/1password.tar.gz" -C "$tmpdir"
+    install_dir=$(find "$tmpdir" -maxdepth 1 -type d -name "1password-*" | head -n1)
+    mkdir -p /opt/1Password
+    rm -rf /opt/1Password/*
+    cp -r "$install_dir"/* /opt/1Password/
+    /opt/1Password/after-install.sh
+  args:
+    creates: /opt/1Password/1password
+    executable: /bin/bash
+  when: ansible_architecture in ['aarch64', 'arm64']
+
+- name: Remove broken 1Password CLI repository if exists
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/1password.list
+    state: absent
+
+- name: Install 1Password CLI (arm64 from zip)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if command -v op &>/dev/null; then
+      echo "1Password CLI already installed"
+      exit 0
+    fi
+    tmpdir=$(mktemp -d)
+    trap "rm -rf ${tmpdir}" EXIT
+    curl -fsSL "https://cache.agilebits.com/dist/1P/op2/pkg/v2.30.0/op_linux_arm64_v2.30.0.zip" -o "${tmpdir}/op.zip"
+    cd "${tmpdir}"
+    unzip -q op.zip
+    mv op /usr/local/bin/op
+    chmod +x /usr/local/bin/op
+  args:
+    creates: /usr/local/bin/op
+    executable: /bin/bash
+  when: ansible_architecture in ['aarch64', 'arm64']
+
+# ==============================================================================
+# User Setup
+# ==============================================================================
+- name: Ensure user exists with correct groups
+  ansible.builtin.user:
+    name: "{{ desktop_update_username }}"
+    shell: /usr/bin/zsh
+    groups: "adm,cdrom,plugdev,sudo,docker"
+    append: true
+
+- name: Ensure user directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0755"
+  loop:
+    - "/home/{{ desktop_update_username }}/.config"
+    - "/home/{{ desktop_update_username }}/.config/nvim"
+    - "/home/{{ desktop_update_username }}/.config/zsh"
+    - "/home/{{ desktop_update_username }}/.config/alacritty"
+    - "/home/{{ desktop_update_username }}/.local/share/nvim"
+    - "/home/{{ desktop_update_username }}/.local/state/nvim"
+    - "/home/{{ desktop_update_username }}/.cache/nvim"
+    - "/home/{{ desktop_update_username }}/.ssh"
+
+# ==============================================================================
+# MesloLGS NF Fonts (required for Powerlevel10k)
+# ==============================================================================
+- name: Ensure fonts directory exists
+  ansible.builtin.file:
+    path: "/home/{{ desktop_update_username }}/.local/share/fonts"
+    state: directory
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0755"
+
+- name: Download MesloLGS NF fonts
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "/home/{{ desktop_update_username }}/.local/share/fonts/{{ item.name }}"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0644"
+  loop:
+    - { name: "MesloLGS NF Regular.ttf", url: "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Regular.ttf" }
+    - { name: "MesloLGS NF Bold.ttf", url: "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold.ttf" }
+    - { name: "MesloLGS NF Italic.ttf", url: "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Italic.ttf" }
+    - { name: "MesloLGS NF Bold Italic.ttf", url: "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold%20Italic.ttf" }
+
+- name: Refresh font cache
+  ansible.builtin.command: fc-cache -f
+  changed_when: true
+
+# ==============================================================================
+# Oh My Zsh + Plugins (exactly as Docker)
+# ==============================================================================
+- name: Check if oh-my-zsh exists
+  ansible.builtin.stat:
+    path: "/home/{{ desktop_update_username }}/.oh-my-zsh"
+  register: ohmyzsh_stat
+
+- name: Install Oh My Zsh
+  ansible.builtin.shell: |
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+  args:
+    executable: /bin/bash
+  become: true
+  become_user: "{{ desktop_update_username }}"
+  when: not ohmyzsh_stat.stat.exists
+
+- name: Install zsh-autosuggestions plugin
+  ansible.builtin.git:
+    repo: https://github.com/zsh-users/zsh-autosuggestions.git
+    dest: "/home/{{ desktop_update_username }}/.oh-my-zsh/custom/plugins/zsh-autosuggestions"
+    depth: 1
+    force: true
+  become: true
+  become_user: "{{ desktop_update_username }}"
+
+- name: Install zsh-syntax-highlighting plugin
+  ansible.builtin.git:
+    repo: https://github.com/zsh-users/zsh-syntax-highlighting.git
+    dest: "/home/{{ desktop_update_username }}/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting"
+    depth: 1
+    force: true
+  become: true
+  become_user: "{{ desktop_update_username }}"
+
+- name: Install zsh-history-substring-search plugin
+  ansible.builtin.git:
+    repo: https://github.com/zsh-users/zsh-history-substring-search.git
+    dest: "/home/{{ desktop_update_username }}/.oh-my-zsh/custom/plugins/zsh-history-substring-search"
+    depth: 1
+    force: true
+  become: true
+  become_user: "{{ desktop_update_username }}"
+
+- name: Install powerlevel10k theme
+  ansible.builtin.git:
+    repo: https://github.com/romkatv/powerlevel10k.git
+    dest: "/home/{{ desktop_update_username }}/.oh-my-zsh/custom/themes/powerlevel10k"
+    depth: 1
+    force: true
+  become: true
+  become_user: "{{ desktop_update_username }}"
+
+# ==============================================================================
+# Dotfiles Deployment (exactly as Docker)
+# ==============================================================================
+- name: Check dotfiles source exists
+  ansible.builtin.stat:
+    path: "{{ desktop_dotfiles_source_dir }}"
+  delegate_to: localhost
+  become: false
+  register: dotfiles_stat
+
+- name: Copy zsh dotfiles
+  ansible.builtin.copy:
+    src: "{{ desktop_dotfiles_source_dir }}/zsh/"
+    dest: "/home/{{ desktop_update_username }}/.config/zsh/"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: preserve
+  when: dotfiles_stat.stat.exists
+
+- name: Copy .zshrc
+  ansible.builtin.copy:
+    src: "{{ desktop_dotfiles_source_dir }}/zsh/.zshrc"
+    dest: "/home/{{ desktop_update_username }}/.zshrc"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0644"
+  when: dotfiles_stat.stat.exists
+
+- name: Copy .p10k.zsh
+  ansible.builtin.copy:
+    src: "{{ desktop_dotfiles_source_dir }}/zsh/.p10k.zsh"
+    dest: "/home/{{ desktop_update_username }}/.p10k.zsh"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0644"
+  when: dotfiles_stat.stat.exists
+
+- name: Copy nvim config
+  ansible.builtin.copy:
+    src: "{{ desktop_dotfiles_source_dir }}/nvim/"
+    dest: "/home/{{ desktop_update_username }}/.config/nvim/"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: preserve
+  when: dotfiles_stat.stat.exists
+
+# ==============================================================================
+# Alacritty Configuration
+# ==============================================================================
+- name: Deploy Alacritty configuration
+  ansible.builtin.copy:
+    dest: "/home/{{ desktop_update_username }}/.config/alacritty/alacritty.toml"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0644"
+    content: |
+      # Alacritty - Catppuccin Mocha theme
+      [window]
+      opacity = 0.95
+      padding = { x = 10, y = 10 }
+      decorations = "full"
+      dynamic_title = true
+
+      [font]
+      size = 12.0
+
+      [font.normal]
+      family = "MesloLGS NF"
+      style = "Regular"
+
+      [font.bold]
+      family = "MesloLGS NF"
+      style = "Bold"
+
+      [font.italic]
+      family = "MesloLGS NF"
+      style = "Italic"
+
+      [colors.primary]
+      background = "#1e1e2e"
+      foreground = "#cdd6f4"
+
+      [colors.cursor]
+      text = "#1e1e2e"
+      cursor = "#f5e0dc"
+
+      [colors.normal]
+      black = "#45475a"
+      red = "#f38ba8"
+      green = "#a6e3a1"
+      yellow = "#f9e2af"
+      blue = "#89b4fa"
+      magenta = "#f5c2e7"
+      cyan = "#94e2d5"
+      white = "#bac2de"
+
+      [colors.bright]
+      black = "#585b70"
+      red = "#f38ba8"
+      green = "#a6e3a1"
+      yellow = "#f9e2af"
+      blue = "#89b4fa"
+      magenta = "#f5c2e7"
+      cyan = "#94e2d5"
+      white = "#a6adc8"
+
+      [shell]
+      program = "/usr/bin/zsh"
+
+# ==============================================================================
+# Neovim Plugins Pre-install (exactly as Docker)
+# ==============================================================================
+- name: Pre-install Neovim plugins
+  ansible.builtin.shell: |
+    nvim --headless "+Lazy! sync" +qa 2>&1 || true
+  args:
+    executable: /bin/bash
+  become: true
+  become_user: "{{ desktop_update_username }}"
+  environment:
+    HOME: "/home/{{ desktop_update_username }}"
+  failed_when: false
+
+# ==============================================================================
+# SSH Configuration
+# ==============================================================================
+- name: Set SSH directory permissions
+  ansible.builtin.file:
+    path: "/home/{{ desktop_update_username }}/.ssh"
+    state: directory
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0700"
+
+- name: Check host SSH directory
+  ansible.builtin.stat:
+    path: "{{ desktop_local_ssh_dir }}"
+  delegate_to: localhost
+  become: false
+  register: ssh_stat
+
+- name: Copy SSH keys from host
+  ansible.builtin.copy:
+    src: "{{ desktop_local_ssh_dir }}/"
+    dest: "/home/{{ desktop_update_username }}/.ssh/"
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: preserve
+  when: ssh_stat.stat.isdir | default(false)
+
+- name: Fix SSH private key permissions
+  ansible.builtin.shell: |
+    find /home/{{ desktop_update_username }}/.ssh -type f ! -name '*.pub' ! -name 'known_hosts*' ! -name 'authorized_keys' ! -name 'config' -exec chmod 600 {} \;
+  args:
+    executable: /bin/bash
+  when: ssh_stat.stat.isdir | default(false)
+
+- name: Fix SSH public key permissions
+  ansible.builtin.shell: |
+    find /home/{{ desktop_update_username }}/.ssh -type f -name '*.pub' -exec chmod 644 {} \;
+  args:
+    executable: /bin/bash
+  when: ssh_stat.stat.isdir | default(false)
+
+# ==============================================================================
+# Workspace Mount for Parallels
+# ==============================================================================
+- name: Create workspace mount point
+  ansible.builtin.file:
+    path: "/home/{{ desktop_update_username }}/workspace"
+    state: directory
+    owner: "{{ desktop_update_username }}"
+    group: "{{ desktop_update_username }}"
+    mode: "0755"
+
+- name: Configure Parallels shared folder automount
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/mount-workspace.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Mount Parallels shared workspace folder
+      After=network.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/bash -c 'mountpoint -q /home/{{ desktop_update_username }}/workspace && exit 0; mount -t prl_fs workspace /home/{{ desktop_update_username }}/workspace 2>/dev/null && chown {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}/workspace || true'
+      ExecStop=/bin/umount /home/{{ desktop_update_username }}/workspace
+
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Enable workspace automount
+  ansible.builtin.systemd:
+    name: mount-workspace
+    enabled: true
+    daemon_reload: true
+  failed_when: false
+
+# ==============================================================================
+# Services
+# ==============================================================================
+- name: Enable SSH service
+  ansible.builtin.systemd:
+    name: ssh
+    enabled: true
+    state: started
+
+- name: Enable Docker service
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+  failed_when: false
+
+# ==============================================================================
+# Final ownership fix
+# ==============================================================================
+- name: Fix home directory ownership
+  ansible.builtin.shell: |
+    chown -R {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }} 2>/dev/null || true
+    # Fix specific directories that matter
+    chown {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}
+    chown -R {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}/.config 2>/dev/null || true
+    chown -R {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}/.local 2>/dev/null || true
+    chown -R {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}/.ssh 2>/dev/null || true
+    chown -R {{ desktop_update_username }}:{{ desktop_update_username }} /home/{{ desktop_update_username }}/.oh-my-zsh 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  changed_when: true
